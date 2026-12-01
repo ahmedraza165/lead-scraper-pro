@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lead Scraper Pro - Settings</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: #0f1117;
+      color: #e4e4e7;
+      font-size: 14px;
+      line-height: 1.6;
+    }
+
+    .container {
+      max-width: 640px;
+      margin: 0 auto;
+      padding: 40px 24px;
+    }
+
+    h1 {
+      font-size: 24px;
+      font-weight: 700;
+      color: #fff;
+      margin-bottom: 8px;
+    }
+
+    .subtitle {
+      color: #71717a;
+      margin-bottom: 32px;
+    }
+
+    .section {
+      margin-bottom: 32px;
+    }
+
+    .section h2 {
+      font-size: 16px;
+      font-weight: 600;
+      color: #fff;
+      margin-bottom: 16px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid #27272a;
+    }
+
+    .field {
+      margin-bottom: 16px;
+    }
+
+    .field label {
+      display: block;
+      font-size: 13px;
+      font-weight: 500;
+      color: #a1a1aa;
+      margin-bottom: 6px;
+    }
+
+    .field .hint {
+      font-size: 12px;
+      color: #52525b;
+      margin-top: 4px;
+    }
+
+    input[type="text"],
+    input[type="number"],
+    input[type="password"],
+    select {
+      width: 100%;
+      padding: 8px 12px;
+      background: #18181b;
+      border: 1px solid #3f3f46;
+      border-radius: 6px;
+      color: #e4e4e7;
+      font-size: 14px;
+      outline: none;
+    }
+
+    input:focus {
+      border-color: #3b82f6;
+    }
+
+    .range-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .range-row input[type="range"] {
+      flex: 1;
+      height: 4px;
+      -webkit-appearance: none;
+      appearance: none;
+      background: #27272a;
+      border-radius: 2px;
+      outline: none;
+    }
+
+    .range-row input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #3b82f6;
+      cursor: pointer;
+    }
+
+    .range-value {
+      font-weight: 600;
+      color: #fff;
+      min-width: 40px;
+      text-align: right;
+    }
+
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 0;
+    }
+
+    .toggle-label {
+      font-size: 13px;
+      color: #e4e4e7;
+    }
+
+    .toggle-desc {
+      font-size: 12px;
+      color: #52525b;
+    }
+
+    .toggle {
+      position: relative;
+      width: 44px;
+      height: 24px;
+    }
+
+    .toggle input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+
+    .toggle-slider {
+      position: absolute;
+      inset: 0;
+      background: #3f3f46;
+      border-radius: 12px;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+
+    .toggle-slider::before {
+      content: '';
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 20px;
+      height: 20px;
+      background: #fff;
+      border-radius: 50%;
+      transition: transform 0.2s;
+    }
+
+    .toggle input:checked + .toggle-slider {
+      background: #3b82f6;
+    }
+
+    .toggle input:checked + .toggle-slider::before {
+      transform: translateX(20px);
+    }
+
+    .btn {
+      padding: 10px 20px;
+      border: none;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+
+    .btn-primary {
+      background: #3b82f6;
+      color: #fff;
+    }
+
+    .btn-primary:hover {
+      background: #2563eb;
+    }
+
+    .btn-danger {
+      background: transparent;
+      color: #fca5a5;
+      border: 1px solid #450a0a;
+    }
+
+    .btn-danger:hover {
+      background: #450a0a;
+    }
+
+    .btn-secondary {
+      background: #27272a;
+      color: #e4e4e7;
+      border: 1px solid #3f3f46;
+    }
+
+    .btn-secondary:hover {
+      background: #3f3f46;
+    }
+
+    .btn-secondary:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .test-result {
+      display: inline-block;
+      margin-left: 12px;
+      font-size: 13px;
+      color: #a1a1aa;
+    }
+    .test-result.success { color: #22c55e; }
+    .test-result.error { color: #ef4444; }
+
+    .button-row {
+      display: flex;
+      gap: 12px;
+      margin-top: 24px;
+    }
+
+    .saved-notice {
+      display: inline-block;
+      margin-left: 12px;
+      color: #22c55e;
+      font-size: 13px;
+      opacity: 0;
+      transition: opacity 0.3s;
+    }
+
+    .saved-notice.visible {
+      opacity: 1;
+    }
+
+    .stats {
+      display: flex;
+      gap: 16px;
+      margin-top: 8px;
+    }
+
+    .stat {
+      padding: 12px 16px;
+      background: #18181b;
+      border-radius: 8px;
+      flex: 1;
+    }
+
+    .stat-value {
+      font-size: 20px;
+      font-weight: 700;
+      color: #fff;
+    }
+
+    .stat-label {
+      font-size: 12px;
+      color: #71717a;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Lead Scraper Pro</h1>
+    <p class="subtitle">Settings & Configuration</p>
+
+    <div class="section">
+      <h2>Scraping Settings</h2>
+
+      <div class="field">
+        <label>Default Max Results</label>
+        <div class="range-row">
+          <input type="range" id="max-results" min="10" max="100" value="50" step="10">
+          <span class="range-value" id="max-results-value">50</span>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>Min Delay Between Requests (seconds)</label>
+        <div class="range-row">
+          <input type="range" id="min-delay" min="1" max="10" value="2" step="1">
+          <span class="range-value" id="min-delay-value">2s</span>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>Max Delay Between Requests (seconds)</label>
+        <div class="range-row">
+          <input type="range" id="max-delay" min="3" max="15" value="5" step="1">
+          <span class="range-value" id="max-delay-value">5s</span>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>Max Reviews Per Business</label>
+        <div class="range-row">
+          <input type="range" id="max-reviews" min="5" max="50" value="20" step="5">
+          <span class="range-value" id="max-reviews-value">20</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>Features</h2>
+
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-label">Website Research</div>
+          <div class="toggle-desc">Visits each lead's website to extract owner name, email, LinkedIn, job title. Needed for the first_name / last_name / email / linkedin columns in the Instantly and Apollo exports. Off = fastest, but those columns will be empty.</div>
+        </div>
+        <label class="toggle">
+          <input type="checkbox" id="research-websites" checked>
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-label">Review Analysis</div>
+          <div class="toggle-desc">Opens the reviews tab and extracts up to 20 reviews per business. Adds ~5-8s per lead. Not required for Instantly or Apollo export — turn off for faster scraping.</div>
+        </div>
+        <label class="toggle">
+          <input type="checkbox" id="analyze-reviews" checked>
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-label">AI-Powered Analysis</div>
+          <div class="toggle-desc">Runs reviews through Claude / OpenAI / Gemini for pain-point summaries. Only active if Review Analysis is on. Off = uses free local keyword analyzer. Not required for Instantly or Apollo export.</div>
+        </div>
+        <label class="toggle">
+          <input type="checkbox" id="ai-analysis" checked>
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+
+      <div class="field" style="margin-top: 16px;">
+        <button type="button" class="btn btn-secondary" id="fast-mode-btn">Apply Fast Mode (Instantly / Apollo)</button>
+        <p class="hint">One-click preset: Website Research ON, Review Analysis OFF, AI OFF. Fastest path to a populated Instantly or Apollo CSV. Remember to click Save Settings after.</p>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>AI Provider & API Keys</h2>
+
+      <div class="field">
+        <label>AI Provider</label>
+        <select id="ai-provider">
+          <option value="anthropic">Anthropic (Claude)</option>
+          <option value="openai">OpenAI (GPT)</option>
+          <option value="google">Google (Gemini)</option>
+        </select>
+        <p class="hint">Choose which model to use for review analysis. Enter the matching API key below. You only need a key for the provider you select.</p>
+      </div>
+
+      <div class="field">
+        <label>Anthropic API Key</label>
+        <input type="password" id="anthropic-key" placeholder="sk-ant-...">
+        <p class="hint">Get one at <a href="https://console.anthropic.com/" target="_blank" rel="noopener">console.anthropic.com</a>. Uses <code>claude-sonnet-4</code> by default.</p>
+      </div>
+
+      <div class="field">
+        <label>OpenAI API Key</label>
+        <input type="password" id="openai-key" placeholder="sk-...">
+        <p class="hint">Get one at <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener">platform.openai.com/api-keys</a>. Uses <code>gpt-4o-mini</code> by default (cheap and fast).</p>
+      </div>
+
+      <div class="field">
+        <label>Google Gemini API Key</label>
+        <input type="password" id="google-key" placeholder="AIza...">
+        <p class="hint">Get one at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>. Uses <code>gemini-1.5-flash</code> by default (free tier available).</p>
+      </div>
+
+      <p class="hint" style="margin-top: 16px;">If AI analysis is toggled off, or the selected provider has no key, the extension falls back to local keyword analysis.</p>
+
+      <div class="field" style="margin-top: 16px;">
+        <button type="button" class="btn btn-secondary" id="test-ai-btn">Test API Key</button>
+        <span class="test-result" id="test-ai-result"></span>
+        <p class="hint">Sends a tiny request to the selected provider with the entered key and reports back. Save first if you've changed anything.</p>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>Data Management</h2>
+      <div class="stats" id="stats">
+        <div class="stat">
+          <div class="stat-value" id="total-leads">0</div>
+          <div class="stat-label">Total Leads</div>
+        </div>
+        <div class="stat">
+          <div class="stat-value" id="total-sessions">0</div>
+          <div class="stat-label">Sessions</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="button-row">
+      <button class="btn btn-primary" id="save-btn">Save Settings</button>
+      <span class="saved-notice" id="saved-notice">Settings saved!</span>
+      <button class="btn btn-danger" id="clear-btn">Clear All Data</button>
+    </div>
+  </div>
+
+  <script src="options.js"></script>
+</body>
+</html>

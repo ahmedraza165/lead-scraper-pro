@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lead Scraper Pro</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>Lead Scraper Pro</h1>
+      <p class="subtitle">Google Maps Lead Research</p>
+    </header>
+
+    <div id="not-maps-warning" class="warning hidden">
+      <span class="warning-icon">⚠</span>
+      <p>Navigate to Google Maps search results to start scraping.</p>
+    </div>
+
+    <div id="controls">
+      <div class="setting">
+        <label for="max-results">Max Results</label>
+        <div class="range-container">
+          <input type="range" id="max-results" min="10" max="100" value="50" step="10">
+          <span id="max-results-value">50</span>
+        </div>
+      </div>
+
+      <div class="setting">
+        <label>
+          <input type="checkbox" id="research-websites" checked>
+          Research websites
+        </label>
+      </div>
+
+      <div class="setting">
+        <label>
+          <input type="checkbox" id="analyze-reviews" checked>
+          Analyze reviews
+        </label>
+      </div>
+
+      <button id="start-btn" class="btn btn-primary">Start Scraping</button>
+      <button id="stop-btn" class="btn btn-danger hidden">Stop</button>
+    </div>
+
+    <div id="progress-section" class="hidden">
+      <div class="progress-bar">
+        <div id="progress-fill" class="progress-fill"></div>
+      </div>
+      <p id="progress-text" class="progress-text">Initializing...</p>
+    </div>
+
+    <div id="results-section" class="hidden">
+      <div class="stats">
+        <div class="stat">
+          <span class="stat-value" id="total-count">0</span>
+          <span class="stat-label">Total</span>
+        </div>
+        <div class="stat">
+          <span class="stat-value" id="tier-a-count">0</span>
+          <span class="stat-label">Tier A</span>
+        </div>
+        <div class="stat">
+          <span class="stat-value" id="tier-b-count">0</span>
+          <span class="stat-label">Tier B</span>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button id="view-results-btn" class="btn btn-secondary">View Results</button>
+        <button id="export-instantly-btn" class="btn btn-primary">Export for Instantly</button>
+        <button id="export-apollo-btn" class="btn btn-primary">Export for Apollo</button>
+        <button id="export-csv-btn" class="btn btn-secondary">Export CSV</button>
+        <button id="export-json-btn" class="btn btn-secondary">Export JSON</button>
+        <button id="copy-btn" class="btn btn-secondary">Copy</button>
+      </div>
+    </div>
+
+    <footer>
+      <a href="#" id="settings-link">Settings</a>
+      <span class="separator">|</span>
+      <a href="#" id="clear-data-link">Clear Data</a>
+    </footer>
+  </div>
+
+  <script src="../lib/export.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

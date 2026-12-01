@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Icon Generator</title>
+</head>
+<body>
+  <p>Open this file in a browser, right-click each canvas, and "Save Image As" to create the icon PNGs.</p>
+  <div>
+    <h3>icon16.png</h3>
+    <canvas id="c16" width="16" height="16"></canvas>
+  </div>
+  <div>
+    <h3>icon48.png</h3>
+    <canvas id="c48" width="48" height="48"></canvas>
+  </div>
+  <div>
+    <h3>icon128.png</h3>
+    <canvas id="c128" width="128" height="128"></canvas>
+  </div>
+
+  <script>
+    function drawIcon(canvas, size) {
+      const ctx = canvas.getContext('2d');
+      const padding = size * 0.1;
+
+      // Background
+      ctx.fillStyle = '#3b82f6';
+      ctx.beginPath();
+      ctx.roundRect(0, 0, size, size, size * 0.2);
+      ctx.fill();
+
+      // Map pin shape
+      const cx = size / 2;
+      const cy = size * 0.38;
+      const r = size * 0.2;
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Pin point
+      ctx.beginPath();
+      ctx.moveTo(cx - r * 0.7, cy + r * 0.5);
+      ctx.lineTo(cx, cy + r * 2.2);
+      ctx.lineTo(cx + r * 0.7, cy + r * 0.5);
+      ctx.fill();
+
+      // Inner circle (search dot)
+      ctx.fillStyle = '#3b82f6';
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 0.45, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    drawIcon(document.getElementById('c16'), 16);
+    drawIcon(document.getElementById('c48'), 48);
+    drawIcon(document.getElementById('c128'), 128);
+  </script>
+</body>
+</html>

@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lead Scraper Pro - Results</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>Lead Scraper Pro</h1>
+      <div class="header-actions">
+        <input type="text" id="search-input" placeholder="Search leads..." class="search-input">
+        <select id="tier-filter" class="filter-select">
+          <option value="all">All Tiers</option>
+          <option value="A">Tier A</option>
+          <option value="B">Tier B</option>
+          <option value="C">Tier C</option>
+          <option value="D">Tier D</option>
+        </select>
+        <select id="sort-by" class="filter-select">
+          <option value="score">Score</option>
+          <option value="name">Name</option>
+          <option value="rating">Rating</option>
+          <option value="reviews">Reviews</option>
+        </select>
+      </div>
+    </header>
+
+    <div class="toolbar">
+      <label class="select-all">
+        <input type="checkbox" id="select-all-checkbox">
+        <span id="selected-count">0 selected</span>
+      </label>
+      <div class="toolbar-actions">
+        <button id="export-selected-instantly" class="btn btn-sm btn-primary" disabled>Export Instantly</button>
+        <button id="export-selected-apollo" class="btn btn-sm btn-primary" disabled>Export Apollo</button>
+        <button id="export-selected-csv" class="btn btn-sm" disabled>Export CSV</button>
+        <button id="export-selected-json" class="btn btn-sm" disabled>Export JSON</button>
+        <button id="delete-selected" class="btn btn-sm btn-danger" disabled>Delete</button>
+      </div>
+    </div>
+
+    <div id="results-container" class="results-container">
+      <div class="empty-state" id="empty-state">
+        <p>No leads scraped yet.</p>
+        <p class="hint">Go to Google Maps, search for businesses, and click "Start Scraping" in the extension popup.</p>
+      </div>
+    </div>
+
+    <div id="detail-panel" class="detail-panel hidden">
+      <div class="detail-header">
+        <button id="close-detail" class="btn-icon" title="Close">&times;</button>
+        <h2 id="detail-name"></h2>
+        <div id="detail-score" class="score-badge"></div>
+      </div>
+      <div id="detail-content" class="detail-content"></div>
+    </div>
+  </div>
+
+  <script src="../lib/export.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>
