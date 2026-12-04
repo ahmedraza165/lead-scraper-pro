@@ -1,0 +1,19 @@
+Search: Plumbers in Melbourne
+Started: 2026-12-03T05:40:06.376Z   Finished: 2026-12-03T05:47:24.953Z   (7.3 min)   Status: complete
+Analysis: keyword (offline)   Email verification: DNS/MX check
+Google Maps searches: Plumbers in Melbourne
+
+FUNNEL
+  Businesses checked:              44
+  Skipped - no reviews in window:  34
+  Skipped - no automation pain:    3
+  Skipped - no usable email:       0
+  Skipped - duplicates:            1
+  Qualified leads:                 40
+
+COST (USD)
+  AI calls: 0  (0 input / 0 output tokens)  = $0.0000
+  Paid email verifications: 0  = $0.0000
+  Scraping (runs in your own browser):  $0.0000
+  TOTAL: $0.0000
+  COST PER LEAD: $0.0000

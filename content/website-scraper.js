@@ -144,7 +144,8 @@ class WebsiteResearcher {
       this.data.contactEmail = emails[0];
     }
 
-    // Clean up internal field
+    // Keep every email found so the pipeline can verify alternatives
+    this.data.allEmails = emails.slice(0, 10);
     delete this.data._allEmails;
   }
 
@@ -416,6 +417,19 @@ class WebsiteResearcher {
       'Acuity Scheduling': ['acuityscheduling'],
       'Square Appointments': ['squareup.com/appointments'],
       'Setmore': ['setmore'],
+      'HotDoc': ['hotdoc.com.au'],
+      'HealthEngine': ['healthengine.com.au'],
+      'Cliniko': ['cliniko.com'],
+      'Nookal': ['nookal.com'],
+      'Halaxy': ['halaxy.com'],
+      'Mindbody': ['mindbodyonline', 'mindbody.io'],
+      'Fresha': ['fresha.com'],
+      'Timely': ['gettimely.com'],
+      'SimplyBook': ['simplybook.me', 'simplybook.it'],
+      'Zenoti': ['zenoti.com'],
+      'OpenTable': ['opentable.com'],
+      'ResDiary': ['resdiary.com'],
+      'Glofox': ['glofox.com'],
       // Chat / Communication
       'Intercom': ['intercom', 'intercomcdn'],
       'Drift': ['drift.com', 'driftt'],
@@ -425,6 +439,9 @@ class WebsiteResearcher {
       'Crisp': ['crisp.chat'],
       'Tidio': ['tidio.co', 'tidiochat'],
       'Freshdesk': ['freshdesk', 'freshchat'],
+      'Facebook Messenger Chat': ['fb-customerchat', 'xfbml.customerchat'],
+      'HubSpot Chat': ['hs-messages-iframe', 'usemessages.com'],
+      'Chatbot': ['chatbot.com', 'manychat', 'botpress', 'voiceflow'],
       // Real Estate
       'Zillow Premier Agent': ['zillow', 'zillowstatic'],
       'Realtor.com': ['realtor.com/'],
@@ -466,6 +483,11 @@ class WebsiteResearcher {
         technologies.push(tech);
       }
     }
+
+    // Generic online booking link ("Book online", "Book now") on the page
+    const bookingLink = [...document.querySelectorAll('a[href], button')].some(el =>
+      /^\s*(book (online|now|an appointment|a table|appointment)|make a booking|schedule (online|now))\s*$/i.test(el.textContent || ''));
+    if (bookingLink) technologies.push('Online Booking Link');
 
     this.data.technologies = technologies;
   }

@@ -1,12 +1,15 @@
-// Background service worker - orchestrates scraping pipeline
+// Background service worker - orchestrates the buying-intent lead pipeline:
+//   prompt -> Google Maps search -> newest reviews -> intent evidence
+//   -> (only businesses WITH evidence) website research -> email verify
+//   -> intent score -> stop at target -> CSV + cost report
 
-importScripts('../lib/ai-analysis.js');
+importScripts('../lib/ai-analysis.js', '../lib/intent.js', '../lib/site-fetch.js');
 
 let isRunning = false;
 let shouldStop = false;
 let currentResults = [];
+let currentRun = null;
 
-// Listen for messages from popup, content scripts, and side panel
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   switch (message.type) {
     case 'START_FULL_SCRAPE':
@@ -15,23 +18,18 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
     case 'STOP_SCRAPE':
       shouldStop = true;
-      isRunning = false;
       break;
 
     case 'GET_STATUS':
-      sendResponse({ isRunning, resultCount: currentResults.length });
+      sendResponse({ isRunning, resultCount: currentResults.length, run: currentRun });
       return true;
-
-    case 'EXPORT':
-      // Handled directly in popup/sidepanel (they have DOM access)
-      break;
 
     case 'CLEAR_DATA':
       clearData();
       break;
 
     case 'GET_RESULTS':
-      sendResponse({ results: currentResults });
+      sendResponse({ results: currentResults, run: currentRun });
       return true;
 
     case 'DELETE_LEAD':
@@ -39,191 +37,342 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       chrome.storage.local.set({ lastResults: currentResults });
       break;
 
-    case 'UPDATE_LEAD':
+    case 'UPDATE_LEAD': {
       const idx = currentResults.findIndex(r => r.mapsUrl === message.lead.mapsUrl);
       if (idx !== -1) {
         currentResults[idx] = { ...currentResults[idx], ...message.lead };
         chrome.storage.local.set({ lastResults: currentResults });
       }
       break;
+    }
   }
 });
 
 // ============================================================
-// Main scraping pipeline
+// Main pipeline
 // ============================================================
-async function startFullScrape(settings) {
+async function startFullScrape(rawSettings) {
   if (isRunning) return;
   isRunning = true;
   shouldStop = false;
   currentResults = [];
 
+  const settings = {
+    targetLeads: 40,
+    maxScan: 150,
+    reviewMonths: 0,
+    maxReviews: 10,
+    requireEmail: false,
+    aiAnalysis: true,
+    ...rawSettings
+  };
+
+  const { provider, apiKey } = getAIProviderConfig(settings);
+  const ai = settings.aiAnalysis !== false && apiKey
+    ? new AIClient({ provider, apiKey, model: settings.aiModel || undefined })
+    : null;
+  const cost = LeadIntent.newCostTracker(settings.verifyPrice ?? 0.0037);
+
+  currentRun = {
+    query: settings.query || '',
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    analysisMode: ai ? `AI (${ai.provider}: ${ai.model})` : 'keyword (offline)',
+    verifyMode: settings.millionVerifierKey ? 'MillionVerifier + DNS' : 'DNS/MX check',
+    searches: [],
+    scanned: 0,
+    qualified: 0,
+    skippedNoRecentReviews: 0,
+    skippedNoEvidence: 0,
+    skippedNoEmail: 0,
+    skippedDuplicate: 0,
+    cost: null,
+    status: 'running'
+  };
+
+  const seenPlaces = new Set();
+  const seenLeads = new Set();
+  // Website checks run in the background (up to 4 at once) while the Maps
+  // tab moves on to the next business.
+  const pending = new Set();
+  const PARALLEL = 4;
+  const enough = () => currentResults.length >= settings.targetLeads;
+
   try {
-    // Step 1: Verify we're on Google Maps
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab || !tab.url.includes('google.com/maps')) {
-      broadcastMessage({ type: 'SCRAPE_ERROR', error: 'Not on Google Maps' });
-      isRunning = false;
-      return;
-    }
+    const tab = await getMapsTab(settings);
+    if (!tab) throw new Error('Could not open a Google Maps tab');
 
-    // Step 2: Inject content script (needed after extension reload or first install)
-    broadcastMessage({
-      type: 'SCRAPE_PROGRESS', current: 0, total: settings.maxResults,
-      status: 'Preparing...'
-    });
+    // Build the search list. If the user started on a Maps results page
+    // without typing a prompt, scrape that page as-is.
+    const parsed = LeadIntent.parseQuery(settings.query || '');
+    const queries = settings.query ? [settings.query] : [null];
+    let expanded = false;
 
-    try {
-      await chrome.scripting.executeScript({
-        target: { tabId: tab.id },
-        files: ['content/google-maps-scraper.js']
-      });
-    } catch (injectErr) {
-      // May fail if already injected or if page blocks it — that's OK, try messaging anyway
-      console.warn('Content script injection note:', injectErr.message);
-    }
+    for (let qi = 0; qi < queries.length; qi++) {
+      if (shouldStop || currentResults.length >= settings.targetLeads || currentRun.scanned >= settings.maxScan) break;
 
-    await delay(500);
+      const q = queries[qi];
+      if (q) {
+        progress(`Searching Google Maps: "${q}"`);
+        await navigateTab(tab.id, `https://www.google.com/maps/search/${encodeURIComponent(q)}?hl=en`);
+      }
+      await injectMapsScript(tab.id);
+      currentRun.searches.push(q || '(current Maps page)');
 
-    // Step 3: Scrape listing cards
-    broadcastMessage({
-      type: 'SCRAPE_PROGRESS', current: 0, total: settings.maxResults,
-      status: 'Scrolling to load listings...'
-    });
+      progress(`Loading listings for "${q || 'current page'}"...`);
+      const scrapeResponse = await sendTabMessageWithTimeout(tab.id, {
+        type: 'START_SCRAPE',
+        maxResults: Math.min(120, settings.maxScan - currentRun.scanned + 20)
+      }, 180000);
 
-    const scrapeResponse = await sendTabMessage(tab.id, {
-      type: 'START_SCRAPE',
-      maxResults: settings.maxResults
-    });
+      const listings = scrapeResponse?.success ? scrapeResponse.results : [];
+      if (!listings.length) console.warn('No listings for', q);
 
-    if (!scrapeResponse) {
-      broadcastMessage({
-        type: 'SCRAPE_ERROR',
-        error: 'Could not connect to Google Maps tab. Please refresh the Google Maps page and try again.'
-      });
-      isRunning = false;
-      return;
-    }
+      for (let i = 0; i < listings.length; i++) {
+        if (shouldStop || enough() || currentRun.scanned >= settings.maxScan) break;
+        while (pending.size >= PARALLEL) await Promise.race(pending);
+        if (enough()) break;
 
-    if (!scrapeResponse.success || shouldStop) {
-      broadcastMessage({
-        type: 'SCRAPE_ERROR',
-        error: scrapeResponse.error || (shouldStop ? 'Stopped by user' : 'Scraping failed — check that you have search results visible on the map')
-      });
-      isRunning = false;
-      return;
-    }
+        const lead = listings[i];
+        const placeKey = (lead.mapsUrl || '').split('?')[0].replace(/\/data=.*$/, '') || `${lead.name}|${lead.address}`;
+        if (seenPlaces.has(placeKey)) { currentRun.skippedDuplicate++; continue; }
+        seenPlaces.add(placeKey);
 
-    currentResults = scrapeResponse.results;
-    const total = currentResults.length;
-
-    // Step 4: SINGLE LOOP — click each listing once, get details + reviews together
-    for (let i = 0; i < total; i++) {
-      if (shouldStop) break;
-
-      broadcastMessage({
-        type: 'SCRAPE_PROGRESS', current: i + 1, total,
-        status: `Details${settings.analyzeReviews ? ' + reviews' : ''}: ${i + 1}/${total} — ${currentResults[i].name}`
-      });
-
-      try {
-        const resp = await sendTabMessageWithTimeout(tab.id, {
-          type: 'GET_DETAIL_AND_REVIEWS',
-          index: i,
-          includeReviews: settings.analyzeReviews,
-          maxReviews: 20
-        }, 25000); // 25s timeout per listing
-
-        if (resp?.success) {
-          if (resp.details) mergeDetails(currentResults[i], resp.details);
-          if (resp.reviews && resp.reviews.length > 0) {
-            currentResults[i].reviews = resp.reviews;
-            const { provider, apiKey } = getAIProviderConfig(settings);
-            const useAI = settings.aiAnalysis !== false && !!apiKey;
-            if (useAI) {
-              const analyzer = new ReviewAnalyzer({ provider, apiKey });
-              currentResults[i].analysis = await analyzer.analyzeWithAI(
-                resp.reviews,
-                currentResults[i].category || 'business'
-              );
-            } else {
-              currentResults[i].analysis = analyzeReviewsLocally(resp.reviews);
-            }
-          }
+        progress(`Checking ${currentRun.scanned + 1}: ${lead.name}`);
+        const job = await processListing(tab.id, i, lead, settings, ai, cost, seenLeads);
+        currentRun.scanned++;
+        broadcastRun();
+        if (job) {
+          const p = job.catch(err => console.warn('Lead failed', lead.name, err)).finally(() => { pending.delete(p); broadcastRun(); });
+          pending.add(p);
         }
-      } catch (err) {
-        console.error(`Failed for ${currentResults[i].name}:`, err);
+
+        await delay(randomDelay(250, 500));
       }
 
-      // Save progress every 10 leads so data isn't lost on crash
-      if (i % 10 === 9) {
-        chrome.storage.local.set({ lastResults: currentResults });
-      }
+      // Let running website checks finish before deciding to widen the search
+      await Promise.all(pending);
 
-      // Tighter delay when we're not doing reviews — the per-listing work is
-      // much shorter, so Google Maps is less likely to throttle.
-      const fastPath = !settings.analyzeReviews;
-      await delay(fastPath ? randomDelay(400, 800) : randomDelay(800, 1500));
-    }
-
-    // Save after details+reviews pass
-    chrome.storage.local.set({ lastResults: currentResults });
-
-    // Step 5: Research websites — 2 at a time in parallel
-    if (settings.researchWebsites && !shouldStop) {
-      const websiteLeads = currentResults
-        .map((lead, i) => ({ lead, i }))
-        .filter(({ lead }) => lead.website);
-
-      for (let batch = 0; batch < websiteLeads.length; batch += 2) {
-        if (shouldStop) break;
-
-        const chunk = websiteLeads.slice(batch, batch + 2);
-
-        broadcastMessage({
-          type: 'SCRAPE_PROGRESS',
-          current: Math.min(batch + 2, websiteLeads.length),
-          total: websiteLeads.length,
-          status: `Researching websites: ${Math.min(batch + 2, websiteLeads.length)}/${websiteLeads.length}`
-        });
-
-        // Run 2 website researches in parallel
-        const promises = chunk.map(async ({ lead, i }) => {
-          try {
-            const data = await researchWebsiteDeep(lead.website);
-            if (data) mergeWebsiteData(currentResults[i], data);
-          } catch (err) {
-            console.error(`Website failed for ${lead.website}:`, err);
-          }
-        });
-
-        await Promise.all(promises);
-
-        // Save progress every batch
-        chrome.storage.local.set({ lastResults: currentResults });
-
-        await delay(randomDelay(500, 1000));
+      // Not enough leads yet: widen the search with nearby areas (once)
+      if (!expanded && qi === queries.length - 1 && settings.query &&
+          currentResults.length < settings.targetLeads && currentRun.scanned < settings.maxScan && !shouldStop) {
+        expanded = true;
+        const variants = await areaVariants(parsed, ai, cost);
+        queries.push(...variants);
       }
     }
 
-    // Step 6: Score all leads
-    currentResults = currentResults.map(lead => {
-      lead.scoring = scoreLead(lead);
-      return lead;
-    });
-
-    currentResults.sort((a, b) => (b.scoring?.score || 0) - (a.scoring?.score || 0));
-
-    chrome.storage.local.set({ lastResults: currentResults });
+    currentResults.sort((a, b) => (b.intentScore - a.intentScore) || (a.evidence[0]?.daysAgo - b.evidence[0]?.daysAgo));
+    finishRun(cost, shouldStop ? 'stopped' : 'complete');
+    chrome.storage.local.set({ lastResults: currentResults, lastRun: currentRun });
     saveToIndexedDB(currentResults);
-
-    broadcastMessage({ type: 'SCRAPE_COMPLETE', results: currentResults });
-
+    broadcastMessage({ type: 'SCRAPE_COMPLETE', results: currentResults, run: currentRun });
   } catch (error) {
-    broadcastMessage({ type: 'SCRAPE_ERROR', error: error.message });
+    console.error(error);
+    finishRun(cost, 'error: ' + error.message);
+    chrome.storage.local.set({ lastResults: currentResults, lastRun: currentRun });
+    broadcastMessage({ type: 'SCRAPE_ERROR', error: error.message, run: currentRun });
   }
 
   isRunning = false;
+}
+
+// One listing: reviews -> evidence gate -> website -> email gate -> score
+async function processListing(tabId, index, lead, settings, ai, cost, seenLeads) {
+  const resp = await sendTabMessageWithTimeout(tabId, {
+    type: 'GET_DETAIL_AND_REVIEWS',
+    index,
+    includeReviews: true,
+    maxReviews: settings.maxReviews,
+    sortMode: settings.reviewSort || 'lowest',
+    expectedName: lead.name || ''
+  }, 60000);
+  if (!resp?.success) return;
+  // Panel did not show this business: skip rather than mix up details
+  if (resp.details?.mismatch) { currentRun.skippedDuplicate++; return; }
+  if (resp.details) mergeDetails(lead, resp.details);
+  if (resp.sortBlocked) currentRun.sortBlocked = true;
+  if (resp.sortApplied) currentRun.sortApplied = resp.sortApplied;
+
+  // Google sometimes serves a "limited view" (no Reviews tab) to signed-out
+  // or automated browsers. Fail fast with a clear message instead of
+  // checking hundreds of businesses with no reviews.
+  if (resp.reviewsTabFound === false) {
+    currentRun.noReviewsTab = (currentRun.noReviewsTab || 0) + 1;
+    if (currentRun.noReviewsTab >= 3 && currentRun.noReviewsTab === currentRun.scanned + 1) {
+      throw new Error('Google Maps is hiding reviews in this browser ("limited view"). Sign in to your Google account in this Chrome window, open maps.google.com once, then run again.');
+    }
+  }
+
+  // 1) Review evidence (any age unless an evidence window is set)
+  const recent = LeadIntent.recentReviews(resp.reviews || [], settings.reviewMonths);
+  if (!recent.length) currentRun.skippedNoRecentReviews++;
+
+  let evidence = [];
+  const candidates = LeadIntent.prefilter(recent);
+  if (candidates.length) {
+    if (ai) {
+      try {
+        const out = await ai.complete(LeadIntent.buildEvidencePrompt(candidates, lead.category || 'local business'));
+        cost.addAI(out.model, out.inputTokens, out.outputTokens);
+        evidence = LeadIntent.validateAIEvidence(AIClient.parseJSON(out.text), candidates);
+      } catch (err) {
+        console.warn('AI failed, using keyword analysis:', err.message);
+        evidence = LeadIntent.extractEvidenceLocal(candidates);
+      }
+    } else {
+      evidence = LeadIntent.extractEvidenceLocal(candidates);
+    }
+  }
+  lead.evidence = evidence.length ? LeadIntent.hydrateEvidence(evidence, recent) : [];
+  if (!lead.website && !lead.phone) { currentRun.skippedNoEvidence++; return null; }
+
+  // Steps 2-5 do not need the Maps tab: run them in the background
+  return finishLead(lead, settings, cost, seenLeads);
+}
+
+async function finishLead(lead, settings, cost, seenLeads) {
+  // 2) Website research: contacts, owner name, chat/booking tools
+  if (lead.website) {
+    progress(`Checking website: ${lead.website}`);
+    try {
+      const data = await researchWebsiteDeep(lead.website);
+      if (data) { mergeWebsiteData(lead, data); lead.websiteResearched = true; }
+    } catch (err) { console.warn('Website failed', lead.website, err); }
+  }
+
+  // Website signals: what is missing that an AI agent would handle
+  const ws = LeadIntent.websiteSignals(lead);
+  if (!lead.website) lead.evidence.push(LeadIntent.websiteEvidence(lead, 'noWebsite'));
+  else if (ws.researched && !ws.hasChat && !ws.hasOnlineBooking) lead.evidence.push(LeadIntent.websiteEvidence(lead, 'none'));
+  else if (ws.researched && !ws.hasChat) lead.evidence.push(LeadIntent.websiteEvidence(lead, 'noChat'));
+  else if (ws.researched && !ws.hasOnlineBooking) lead.evidence.push(LeadIntent.websiteEvidence(lead, 'noBooking'));
+  if (!lead.evidence.length) { currentRun.skippedNoEvidence++; return; }
+
+  // 3) Email: pick best candidate, verify, fall back to next if invalid
+  const site = LeadIntent.websiteDomain(lead.website || '');
+  for (const candidate of LeadIntent.rankEmails(lead).slice(0, 3)) {
+    const v = await LeadIntent.verifyEmail(candidate, {
+      websiteDomain: site,
+      millionVerifierKey: settings.millionVerifierKey,
+      onPaidCheck: () => cost.addVerification()
+    });
+    if (v.status !== 'invalid') {
+      lead.email = candidate; lead.emailStatus = v.status; lead.emailCheck = `${v.method}: ${v.reason}`;
+      break;
+    }
+    if (!lead.email) { lead.emailStatus = 'invalid'; lead.emailCheck = `${v.method}: ${v.reason}`; }
+  }
+  if (lead.email && lead.emailStatus === 'invalid') { lead.email = ''; }
+  if (!lead.email) { lead.emailStatus = lead.emailStatus || 'not found'; }
+  // Lenient by default: keep any lead we can contact (email or phone)
+  if ((settings.requireEmail && !lead.email) || (!lead.email && !lead.phone)) {
+    currentRun.skippedNoEmail++; return;
+  }
+
+  // 4) De-duplicate (same phone / website / email across searches)
+  const keys = [lead.phone && lead.phone.replace(/\D/g, ''), site, lead.email].filter(Boolean);
+  if (keys.some(k => seenLeads.has(k))) { currentRun.skippedDuplicate++; return; }
+  keys.forEach(k => seenLeads.add(k));
+
+  // 5) Score
+  const { score, breakdown } = LeadIntent.scoreIntent(lead.evidence, LeadIntent.websiteSignals(lead));
+  lead.intentScore = score;
+  lead.intentBreakdown = breakdown;
+  lead.scoring = { score, tier: score >= 8 ? 'A' : score >= 6 ? 'B' : score >= 4 ? 'C' : 'D' };
+  const hasReviewEv = lead.evidence.some(e => e.kind !== 'website');
+  lead.source = 'Google Maps' + (hasReviewEv ? ' (listing + reviews)' : ' (listing)') + (lead.websiteResearched ? ' + business website' : '');
+  lead.searchQuery = currentRun.searches[currentRun.searches.length - 1];
+
+  if (currentResults.length >= settings.targetLeads) return;
+  currentResults.push(lead);
+  currentRun.qualified = currentResults.length;
+  chrome.storage.local.set({ lastResults: currentResults });
+}
+
+async function areaVariants(parsed, ai, cost) {
+  if (ai && parsed.location) {
+    try {
+      const out = await ai.complete(LeadIntent.areasPrompt(parsed), 500);
+      cost.addAI(out.model, out.inputTokens, out.outputTokens);
+      const areas = AIClient.parseJSON(out.text)?.areas;
+      if (Array.isArray(areas) && areas.length) {
+        return areas.slice(0, 8).map(a => `${parsed.industry} in ${a}, ${parsed.location}`);
+      }
+    } catch (e) { /* fall back */ }
+  }
+  return LeadIntent.fallbackVariants(parsed);
+}
+
+function finishRun(cost, status) {
+  currentRun.finishedAt = new Date().toISOString();
+  currentRun.status = status;
+  currentRun.qualified = currentResults.length;
+  const total = cost.total();
+  currentRun.cost = {
+    aiCalls: cost.aiCalls,
+    inputTokens: cost.inputTokens,
+    outputTokens: cost.outputTokens,
+    aiCostUsd: round4(cost.aiCostUsd),
+    paidVerifications: cost.paidVerifications,
+    verifyCostUsd: round4(cost.verifyCostUsd),
+    scrapingCostUsd: 0,
+    totalUsd: round4(total),
+    costPerLeadUsd: currentResults.length ? round4(total / currentResults.length) : null
+  };
+}
+
+const round4 = n => Math.round(n * 10000) / 10000;
+
+function progress(status) {
+  broadcastMessage({
+    type: 'SCRAPE_PROGRESS',
+    current: currentResults.length,
+    total: currentRun?.targetLeads || 40,
+    status,
+    run: currentRun
+  });
+}
+
+function broadcastRun() {
+  chrome.storage.local.set({ lastRun: currentRun });
+}
+
+// ============================================================
+// Tab helpers
+// ============================================================
+async function getMapsTab(settings) {
+  const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (active && /google\.[a-z.]+\/maps/.test(active.url || '')) return active;
+  if (!settings.query) {
+    throw new Error('Type a search (e.g. "Dental clinics in Sydney") or open a Google Maps results page');
+  }
+  return chrome.tabs.create({ url: 'https://www.google.com/maps?hl=en', active: true });
+}
+
+function navigateTab(tabId, url) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, 30000);
+    function done() {
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(listener);
+      setTimeout(resolve, 3500); // let Maps render the results feed
+    }
+    function listener(id, info) {
+      if (id === tabId && info.status === 'complete') done();
+    }
+    chrome.tabs.onUpdated.addListener(listener);
+    chrome.tabs.update(tabId, { url });
+  });
+}
+
+async function injectMapsScript(tabId) {
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['content/google-maps-scraper.js'] });
+  } catch (e) {
+    console.warn('Content script injection note:', e.message);
+  }
+  await delay(500);
 }
 
 // ============================================================
@@ -250,7 +399,22 @@ function mergeDetails(lead, details) {
 }
 
 // Merge website research data - only fill in missing fields, don't overwrite Google Maps data
+// Reject "owner names" that are really business names, places or job words
+function looksLikePersonName(name, lead) {
+  if (!name) return false;
+  const n = name.trim();
+  const words = n.split(/\s+/);
+  if (words.length < 2 || words.length > 4) return false;
+  if (!words.every(w => /^(dr\.?|[A-Z][a-zA-Z'’-]*[a-z][a-zA-Z'’-]*|[A-Z]\.?)$/i.test(w) && /^[A-Z]/.test(w.replace(/^dr\.?$/i, 'Dr')))) return false;
+  const bad = /\b(dental|dentist|dentistry|surgery|clinic|clinics|centre|center|medical|health|practice|group|studio|studios|fitness|gym|realty|real|estate|property|properties|agency|team|services|solutions|company|pty|ltd|sydney|melbourne|brisbane|perth|adelaide|australia|street|road|our|the|and|about|contact|home|welcome|meet|book|online|principal|director|owner|manager|founder)\b/i;
+  if (bad.test(n)) return false;
+  const bizWords = new Set(String(lead.name || '').toLowerCase().split(/\W+/).filter(w => w.length > 3));
+  if (words.some(w => bizWords.has(w.toLowerCase()))) return false;
+  return true;
+}
+
 function mergeWebsiteData(lead, data) {
+  if (data.ownerName && !looksLikePersonName(data.ownerName, lead)) { data.ownerName = null; data.ownerTitle = null; }
   if (data.ownerName && !lead.ownerName) lead.ownerName = data.ownerName;
   if (data.ownerTitle && !lead.ownerTitle) lead.ownerTitle = data.ownerTitle;
   if (data.ownerEmail && !lead.ownerEmail) lead.ownerEmail = data.ownerEmail;
@@ -258,6 +422,8 @@ function mergeWebsiteData(lead, data) {
   if (data.teamSize && !lead.teamSize) lead.teamSize = data.teamSize;
   if (data.teamMembers?.length > 0 && !lead.teamMembers?.length) lead.teamMembers = data.teamMembers;
   if (data.contactEmail && !lead.contactEmail) lead.contactEmail = data.contactEmail;
+  if (data.allEmails?.length) lead.allEmails = [...new Set([...(lead.allEmails || []), ...data.allEmails])];
+  if (data.mailtoEmails?.length) lead.mailtoEmails = [...new Set([...(lead.mailtoEmails || []), ...data.mailtoEmails])];
   if (data.contactFormUrl && !lead.contactFormUrl) lead.contactFormUrl = data.contactFormUrl;
   if (data.companyLinkedIn && !lead.companyLinkedIn) lead.companyLinkedIn = data.companyLinkedIn;
   if (data.technologies?.length > 0) {
@@ -279,6 +445,25 @@ function mergeWebsiteData(lead, data) {
 async function researchWebsiteDeep(url) {
   if (!url.startsWith('http')) url = 'https://' + url;
 
+  // Fast path: download pages directly (about 1-3 s per site)
+  let fast = null;
+  try { fast = await SiteFetch.research(url); } catch (e) { fast = null; }
+  if (fast && fast.allEmails.length) return fast;
+
+  // Slow path only for JavaScript-built or fetch-blocked sites: homepage in a tab
+  if (fast && !fast.jsHeavy) return fast;
+  const slow = await scrapeOnePage(url, 'homepage');
+  if (!slow) return fast;
+  if (fast) {
+    slow.technologies = [...new Set([...(slow.technologies || []), ...fast.technologies])];
+    if (!slow.ownerName && fast.ownerName) { slow.ownerName = fast.ownerName; slow.ownerTitle = fast.ownerTitle; }
+    if (!slow.phone && fast.phone) slow.phone = fast.phone;
+  }
+  return slow;
+}
+
+async function researchWebsiteTabs(url) {
+
   // Research homepage
   const homepageData = await scrapeOnePage(url, 'homepage');
   if (!homepageData) return null;
@@ -298,9 +483,36 @@ async function researchWebsiteDeep(url) {
       if (subData.teamMembers?.length > 0) result.teamMembers = subData.teamMembers;
       if (subData.companyLinkedIn) result.companyLinkedIn = subData.companyLinkedIn;
       if (subData.contactEmail && !result.contactEmail) result.contactEmail = subData.contactEmail;
+      result.allEmails = [...(result.allEmails || []), ...(subData.allEmails || [])];
+      result.technologies = [...new Set([...(result.technologies || []), ...(subData.technologies || [])])];
     }
   }
 
+  // Contact page — the most likely place for a business email
+  if (subpages.contact && subpages.contact !== subpageUrl && !shouldStop) {
+    const contactData = await scrapeOnePage(subpages.contact, 'contact');
+    if (contactData) {
+      if (contactData.contactEmail && !result.contactEmail) result.contactEmail = contactData.contactEmail;
+      result.allEmails = [...(result.allEmails || []), ...(contactData.allEmails || [])];
+      result.technologies = [...new Set([...(result.technologies || []), ...(contactData.technologies || [])])];
+    }
+  }
+
+  // Still no email: try the common contact URLs directly
+  if (!result.contactEmail && !(result.allEmails || []).length && !shouldStop) {
+    const origin = new URL(url).origin;
+    for (const p of ['/contact-us', '/contact']) {
+      if (subpages.contact && subpages.contact.replace(/\/$/, '').endsWith(p)) continue;
+      const d = await scrapeOnePage(origin + p, 'contact');
+      if (d && (d.contactEmail || d.allEmails?.length)) {
+        result.contactEmail = d.contactEmail || d.allEmails[0];
+        result.allEmails = [...(result.allEmails || []), ...(d.allEmails || [])];
+        break;
+      }
+    }
+  }
+
+  result.allEmails = [...new Set(result.allEmails || [])];
   return result;
 }
 
@@ -308,85 +520,75 @@ async function researchWebsiteDeep(url) {
 function scrapeOnePage(url, mode = 'full') {
   return new Promise(async (resolve) => {
     let tabId = null;
+    let started = false;
+    let finished = false;
 
-    // 10s hard timeout — if the page is slow, move on
-    const timeout = setTimeout(() => {
+    const finish = (data) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(hardTimeout);
+      clearTimeout(softTimer);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
       if (tabId) chrome.tabs.remove(tabId).catch(() => {});
-      resolve(null);
-    }, 10000);
+      resolve(data);
+    };
+
+    // Scrape once the page is complete, or after 7s with whatever has
+    // rendered (heavy sites often never reach "complete" quickly).
+    const scrape = () => {
+      if (started || finished) return;
+      started = true;
+      setTimeout(() => {
+        chrome.scripting.executeScript({ target: { tabId }, files: ['content/website-scraper.js'] })
+          .then(() => chrome.tabs.sendMessage(tabId, { type: 'RESEARCH_WEBSITE', mode }))
+          .then(response => finish(response?.success ? response.data : null))
+          .catch(() => finish(null));
+      }, 800);
+    };
+
+    const onUpdated = (updatedTabId, changeInfo) => {
+      if (updatedTabId === tabId && changeInfo.status === 'complete') scrape();
+    };
+
+    const hardTimeout = setTimeout(() => finish(null), 16000);
+    const softTimer = setTimeout(scrape, 7000);
 
     try {
+      chrome.tabs.onUpdated.addListener(onUpdated);
       const tab = await chrome.tabs.create({ url, active: false });
       tabId = tab.id;
-
-      const onUpdated = (updatedTabId, changeInfo) => {
-        if (updatedTabId !== tabId || changeInfo.status !== 'complete') return;
-        chrome.tabs.onUpdated.removeListener(onUpdated);
-
-        // 600ms for JS to render, then scrape
-        setTimeout(() => {
-          chrome.scripting.executeScript({
-            target: { tabId },
-            files: ['content/website-scraper.js']
-          }).then(() => {
-            return chrome.tabs.sendMessage(tabId, { type: 'RESEARCH_WEBSITE', mode });
-          }).then((response) => {
-            clearTimeout(timeout);
-            chrome.tabs.remove(tabId).catch(() => {});
-            resolve(response?.success ? response.data : null);
-          }).catch(() => {
-            clearTimeout(timeout);
-            chrome.tabs.remove(tabId).catch(() => {});
-            resolve(null);
-          });
-        }, 600);
-      };
-
-      chrome.tabs.onUpdated.addListener(onUpdated);
     } catch (err) {
-      clearTimeout(timeout);
-      if (tabId) chrome.tabs.remove(tabId).catch(() => {});
-      resolve(null);
+      finish(null);
     }
   });
 }
 
-// ============================================================
-// Address parsing
-// ============================================================
 
+// ============================================================
+// Address parsing (Australia first, then US)
+// ============================================================
 function parseAddress(lead) {
   const addr = lead.fullAddress || lead.address || '';
   if (!addr) return;
 
-  // Try: "123 Main St, City, ST 12345"
-  let match = addr.match(/^(.+),\s*([^,]+),\s*([A-Z]{2})\s*(\d{5}(?:-\d{4})?)\s*$/);
-  if (!match) {
-    // Try: "123 Main St, City, ST"
-    match = addr.match(/^(.+),\s*([^,]+),\s*([A-Z]{2})\s*$/);
+  // "1/23 King St, Sydney NSW 2000" or "... Sydney NSW 2000, Australia"
+  let m = addr.match(/^(.*?),\s*([^,]+?)\s+(NSW|VIC|QLD|WA|SA|TAS|ACT|NT)\s+(\d{4})/i);
+  if (m) {
+    lead.address = m[1].trim();
+    lead.city = m[2].trim();
+    lead.state = m[3].toUpperCase();
+    lead.zip = m[4];
+    return;
   }
-  if (!match) {
-    // Try: "City, ST 12345"
-    match = addr.match(/^(.+),\s*([A-Z]{2})\s*(\d{5}(?:-\d{4})?)\s*$/);
-    if (match) {
-      lead.city = match[1].trim();
-      lead.state = match[2].trim();
-      lead.zip = match[3]?.trim() || '';
-      return;
-    }
-  }
-
-  if (match) {
-    lead.address = match[1].trim();
-    lead.city = match[2].trim();
-    lead.state = match[3].trim();
-    lead.zip = match[4]?.trim() || '';
+  // US: "123 Main St, City, ST 12345"
+  m = addr.match(/^(.+),\s*([^,]+),\s*([A-Z]{2})\s*(\d{5}(?:-\d{4})?)?\s*$/);
+  if (m) {
+    lead.address = m[1].trim();
+    lead.city = m[2].trim();
+    lead.state = m[3].trim();
+    lead.zip = m[4]?.trim() || '';
   }
 }
-
-// ============================================================
-// Review analysis
-// ============================================================
 
 function getAIProviderConfig(settings) {
   const provider = settings.aiProvider || 'anthropic';
@@ -397,162 +599,6 @@ function getAIProviderConfig(settings) {
   return { provider, apiKey: apiKey || null };
 }
 
-function analyzeReviewsLocally(reviews) {
-  const analysis = {
-    positiveThemes: [],
-    negativeThemes: [],
-    painPoints: [],
-    responsivenessIssues: false,
-    availabilityIssues: false,
-    followupIssues: false,
-    technologyIssues: false,
-    staffingIssues: false,
-    sentimentScore: 0,
-    voiceAIFit: false,
-    automationFit: false,
-    summary: ''
-  };
-
-  if (!reviews || reviews.length === 0) return analysis;
-
-  const painKeywords = {
-    responsiveness: ['slow', 'no response', 'didn\'t respond', 'never responded', 'didn\'t call back', 'no call back', 'waiting for', 'unreachable', 'hard to get ahold', 'never heard back', 'ignored', 'unresponsive', 'took forever', 'days to respond', 'weeks to respond'],
-    availability: ['after hours', 'closed', 'unavailable', 'voicemail', 'busy', 'hard to reach', 'missed call', 'never available', 'couldn\'t reach', 'office hours only', 'no one answered', 'no answer', 'always busy'],
-    followup: ['follow up', 'follow-up', 'forgot', 'dropped the ball', 'fell through', 'never called back', 'ghosted', 'abandoned', 'no update', 'never followed', 'lost my file', 'no followup'],
-    technology: ['outdated', 'old school', 'paperwork', 'manual', 'fax', 'old system', 'ancient', 'no online', 'can\'t do online', 'not tech', 'old fashioned'],
-    staffing: ['understaffed', 'short staffed', 'overwhelmed', 'overworked', 'too busy', 'turnover', 'new person every', 'keeps losing staff', 'different person every time', 'high turnover']
-  };
-
-  const positiveKeywords = {
-    professional: ['professional', 'knowledgeable', 'expert', 'experienced'],
-    responsive: ['responsive', 'quick response', 'fast response', 'answered immediately', 'prompt'],
-    friendly: ['friendly', 'kind', 'patient', 'caring', 'helpful', 'courteous'],
-    efficient: ['efficient', 'smooth', 'seamless', 'easy process', 'streamlined'],
-    trustworthy: ['honest', 'trustworthy', 'reliable', 'dependable', 'transparent']
-  };
-
-  let positiveCount = 0;
-  let negativeCount = 0;
-
-  for (const review of reviews) {
-    const text = (review.text || '').toLowerCase();
-    const rating = review.rating || 3;
-
-    if (rating >= 4) positiveCount++;
-    if (rating <= 2) negativeCount++;
-
-    // Pain points in low-rated reviews
-    if (rating <= 3) {
-      for (const [category, keywords] of Object.entries(painKeywords)) {
-        if (keywords.some(kw => text.includes(kw))) {
-          analysis[`${category}Issues`] = true;
-          if (!analysis.painPoints.includes(category)) {
-            analysis.painPoints.push(category);
-          }
-        }
-      }
-    }
-
-    // Positive themes in high-rated reviews
-    if (rating >= 4) {
-      for (const [theme, keywords] of Object.entries(positiveKeywords)) {
-        if (keywords.some(kw => text.includes(kw)) && !analysis.positiveThemes.includes(theme)) {
-          analysis.positiveThemes.push(theme);
-        }
-      }
-    }
-  }
-
-  const total = reviews.length;
-  const scored = positiveCount + negativeCount;
-  analysis.sentimentScore = scored > 0 ? Math.round((positiveCount / scored) * 10) : 5;
-  analysis.negativeThemes = [...analysis.painPoints];
-  analysis.voiceAIFit = analysis.responsivenessIssues || analysis.availabilityIssues;
-  analysis.automationFit = analysis.followupIssues || analysis.technologyIssues;
-
-  if (analysis.painPoints.length > 0) {
-    const painMap = {
-      responsiveness: 'slow response times',
-      availability: 'availability/after-hours issues',
-      followup: 'follow-up problems',
-      technology: 'outdated systems',
-      staffing: 'staffing challenges'
-    };
-    const descriptions = analysis.painPoints.map(p => painMap[p]);
-    analysis.summary = `Reviews indicate ${descriptions.join(', ')}. ${negativeCount} of ${total} reviews mention these issues.`;
-  } else if (negativeCount === 0) {
-    analysis.summary = 'Mostly positive reviews with no clear pain points identified.';
-  } else {
-    analysis.summary = `${negativeCount} negative reviews found but no specific operational patterns identified.`;
-  }
-
-  return analysis;
-}
-
-// ============================================================
-// Lead scoring
-// ============================================================
-
-function scoreLead(lead) {
-  let score = 0;
-  const breakdown = {};
-
-  // Review count (10-200 ideal)
-  if (lead.reviewCount >= 10 && lead.reviewCount <= 200) {
-    breakdown.reviewCount = 15; score += 15;
-  } else if (lead.reviewCount > 200) {
-    breakdown.reviewCount = 8; score += 8;
-  }
-
-  // Rating (3.0-4.5 ideal)
-  if (lead.rating >= 3.0 && lead.rating <= 4.5) {
-    breakdown.rating = 20; score += 20;
-  } else if (lead.rating > 4.5) {
-    breakdown.rating = 14; score += 14;
-  } else if (lead.rating > 0 && lead.rating < 3.0) {
-    breakdown.rating = 10; score += 10;
-  }
-
-  // Team size (5-50 ideal)
-  if (lead.teamSize >= 5 && lead.teamSize <= 50) {
-    breakdown.teamSize = 15; score += 15;
-  } else if (lead.teamSize > 50) {
-    breakdown.teamSize = 8; score += 8;
-  } else if (lead.teamSize > 0) {
-    breakdown.teamSize = 5; score += 5;
-  }
-
-  // Has website
-  if (lead.website) {
-    breakdown.hasWebsite = 10; score += 10;
-  }
-
-  // Has owner info (more info = higher score)
-  const ownerFields = [lead.ownerName, lead.ownerEmail, lead.ownerLinkedIn].filter(Boolean).length;
-  if (ownerFields >= 2) {
-    breakdown.hasOwnerInfo = 15; score += 15;
-  } else if (ownerFields === 1) {
-    breakdown.hasOwnerInfo = 9; score += 9;
-  }
-
-  // Has pain points
-  if (lead.analysis?.painPoints?.length > 0) {
-    const pts = Math.min(lead.analysis.painPoints.length, 3);
-    breakdown.hasPainPoints = Math.round(25 * (pts / 3));
-    score += breakdown.hasPainPoints;
-
-    if (lead.analysis.voiceAIFit) { breakdown.voiceAIFit = 10; score += 10; }
-    if (lead.analysis.automationFit) { breakdown.automationFit = 10; score += 10; }
-  }
-
-  const finalScore = Math.min(Math.round(score), 100);
-  let tier = 'D';
-  if (finalScore >= 80) tier = 'A';
-  else if (finalScore >= 60) tier = 'B';
-  else if (finalScore >= 40) tier = 'C';
-
-  return { score: finalScore, breakdown, tier };
-}
 
 // ============================================================
 // IndexedDB persistence
@@ -590,7 +636,8 @@ function saveToIndexedDB(results) {
 // ============================================================
 
 function clearData() {
-  chrome.storage.local.remove(['lastResults']);
+  chrome.storage.local.remove(['lastResults', 'lastRun']);
+  currentRun = null;
   const request = indexedDB.open('LeadScraperDB', 1);
   request.onsuccess = (event) => {
     const db = event.target.result;

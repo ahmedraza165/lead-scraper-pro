@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Lead Scraper Pro",
-  "version": "1.5.0",
-  "description": "Scrape Google Maps leads with deep research and pain point analysis",
+  "version": "2.0.0",
+  "description": "Find local businesses with public proof they need AI automation, verify their emails and export scored leads",
   "permissions": [
     "activeTab",
     "storage",

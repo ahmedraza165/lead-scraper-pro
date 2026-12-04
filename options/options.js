@@ -16,6 +16,11 @@ document.addEventListener('DOMContentLoaded', () => {
   const anthropicKey = document.getElementById('anthropic-key');
   const openaiKey = document.getElementById('openai-key');
   const googleKey = document.getElementById('google-key');
+  const aiModel = document.getElementById('ai-model');
+  const mvKey = document.getElementById('mv-key');
+  const reviewMonths = document.getElementById('review-months');
+  const reviewMonthsValue = document.getElementById('review-months-value');
+  reviewMonths.addEventListener('input', () => { reviewMonthsValue.textContent = reviewMonths.value; });
   const saveBtn = document.getElementById('save-btn');
   const savedNotice = document.getElementById('saved-notice');
   const clearBtn = document.getElementById('clear-btn');
@@ -59,7 +64,7 @@ document.addEventListener('DOMContentLoaded', () => {
     minDelayValue.textContent = minDelay.value + 's';
     maxDelay.value = s.maxDelay || 5;
     maxDelayValue.textContent = maxDelay.value + 's';
-    maxReviews.value = s.maxReviews || 20;
+    maxReviews.value = s.maxReviews || 30;
     maxReviewsValue.textContent = maxReviews.value;
     researchWebsites.checked = s.researchWebsites !== false;
     analyzeReviews.checked = s.analyzeReviews !== false;
@@ -68,6 +73,10 @@ document.addEventListener('DOMContentLoaded', () => {
     anthropicKey.value = s.anthropicKey || '';
     openaiKey.value = s.openaiKey || '';
     googleKey.value = s.googleKey || '';
+    aiModel.value = s.aiModel || '';
+    mvKey.value = s.millionVerifierKey || '';
+    reviewMonths.value = s.reviewMonths ?? 0;
+    reviewMonthsValue.textContent = reviewMonths.value;
   });
 
   // Load stats
@@ -118,10 +127,14 @@ document.addEventListener('DOMContentLoaded', () => {
       googleKey: sanitizeKey(googleKey.value)
     };
 
-    chrome.storage.local.set({ settings }, () => {
+    settings.aiModel = aiModel.value.trim();
+    settings.millionVerifierKey = sanitizeKey(mvKey.value);
+    settings.reviewMonths = parseInt(reviewMonths.value, 10);
+
+    chrome.storage.local.get(['settings'], (prev) => chrome.storage.local.set({ settings: { ...(prev.settings || {}), ...settings } }, () => {
       savedNotice.classList.add('visible');
       setTimeout(() => savedNotice.classList.remove('visible'), 2000);
-    });
+    }));
   });
 
   // Strip non-ASCII and trim — defends against invisible chars (zero-width space,
@@ -201,8 +214,8 @@ document.addEventListener('DOMContentLoaded', () => {
         'anthropic-dangerous-direct-browser-access': 'true'
       },
       body: JSON.stringify({
-        model: 'claude-sonnet-4-20250514',
-        max_tokens: 10,
+        model: aiModel.value.trim().startsWith('claude-') ? aiModel.value.trim() : 'claude-opus-5-5',
+        max_tokens: 200,
         messages: [{ role: 'user', content: 'hi' }]
       })
     });

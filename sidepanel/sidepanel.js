@@ -82,13 +82,16 @@ function renderResults() {
   resultsContainer.innerHTML = filteredLeads.map((lead, index) => {
     const id = lead.mapsUrl || index;
     const isSelected = selectedIds.has(id);
-    const score = lead.scoring?.score || 0;
+    const score = lead.intentScore ?? lead.scoring?.score ?? 0;
     const tier = lead.scoring?.tier || 'D';
     const tierClass = `score-${tier.toLowerCase()}`;
 
     const tags = [];
-    if (lead.analysis?.painPoints?.length > 0) {
-      tags.push(`<span class="tag tag-pain">${lead.analysis.painPoints.length} pain points</span>`);
+    if (lead.evidence?.length > 0) {
+      tags.push(`<span class="tag tag-pain">${lead.evidence.length} complaint${lead.evidence.length > 1 ? 's' : ''}</span>`);
+    }
+    if (lead.email) {
+      tags.push(`<span class="tag tag-owner">email ${escapeHtml(lead.emailStatus || '')}</span>`);
     }
     if (lead.technologies?.length > 0) {
       tags.push(`<span class="tag tag-tech">${lead.technologies.length} tech</span>`);
@@ -170,14 +173,30 @@ function updateSelectedUI() {
 function showDetail(lead) {
   detailName.textContent = lead.name || 'Unknown';
 
-  const score = lead.scoring?.score || 0;
+  const score = lead.intentScore ?? lead.scoring?.score ?? 0;
   const tier = lead.scoring?.tier || 'D';
-  detailScore.textContent = `${score} (${tier})`;
+  detailScore.textContent = `${score}/10`;
   detailScore.className = `score-badge score-${tier.toLowerCase()}`;
 
+  const labels = (window.LeadIntent && LeadIntent.CATEGORIES) || {};
   detailContent.innerHTML = `
+    ${lead.evidence?.length ? `
+    <div class="detail-section">
+      <h3>Buying-Intent Evidence</h3>
+      ${lead.evidence.map(e => `
+        <div class="pain-summary">
+          <strong>${escapeHtml(labels[e.category]?.label || e.category)}</strong>
+          — ${escapeHtml(e.date || e.rawDate)} · ${e.rating ? e.rating + '★' : ''} ${escapeHtml(e.author || '')}<br>
+          "${escapeHtml(e.quote)}"
+        </div>`).join('')}
+      ${detailRow('Source', lead.mapsUrl, true)}
+      ${detailRow('Score breakdown', (lead.intentBreakdown || []).join('; '))}
+    </div>` : ''}
+
     <div class="detail-section">
       <h3>Contact Information</h3>
+      ${detailRow('Email', lead.email ? `${lead.email} (${lead.emailStatus})` : null)}
+      ${detailRow('Email check', lead.emailCheck)}
       ${detailRow('Phone', lead.phone)}
       ${detailRow('Website', lead.website, true)}
       ${detailRow('Address', lead.fullAddress || lead.address)}
@@ -319,7 +338,7 @@ exportSelectedApollo.addEventListener('click', () => {
 exportSelectedCsv.addEventListener('click', () => {
   const selected = getSelectedLeads();
   if (selected.length > 0) {
-    DataExporter.downloadCSV(selected);
+    chrome.storage.local.get(['lastRun'], r => DataExporter.downloadTaskCSV(selected, r.lastRun));
   }
 });
 

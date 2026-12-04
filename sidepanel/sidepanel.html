@@ -14,13 +14,13 @@
         <input type="text" id="search-input" placeholder="Search leads..." class="search-input">
         <select id="tier-filter" class="filter-select">
           <option value="all">All Tiers</option>
-          <option value="A">Tier A</option>
-          <option value="B">Tier B</option>
-          <option value="C">Tier C</option>
-          <option value="D">Tier D</option>
+          <option value="A">Intent 8-10</option>
+          <option value="B">Intent 6-7</option>
+          <option value="C">Intent 4-5</option>
+          <option value="D">Intent 1-3</option>
         </select>
         <select id="sort-by" class="filter-select">
-          <option value="score">Score</option>
+          <option value="score">Intent score</option>
           <option value="name">Name</option>
           <option value="rating">Rating</option>
           <option value="reviews">Reviews</option>
@@ -59,6 +59,7 @@
     </div>
   </div>
 
+  <script src="../lib/intent.js"></script>
   <script src="../lib/export.js"></script>
   <script src="sidepanel.js"></script>
 </body>

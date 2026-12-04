@@ -1,4 +1,8 @@
-// Google Maps content script - extracts business listings from search results
+// Google Maps content script - extracts business listings, details and reviews
+// Guarded so a second injection (manifest + executeScript) is a no-op.
+if (!window.__leadScraperMapsLoaded) {
+window.__leadScraperMapsLoaded = true;
+
 
 class GoogleMapsScraper {
   constructor() {
@@ -352,15 +356,29 @@ class GoogleMapsScraper {
   }
 
   // Combined: click listing, extract details + reviews in ONE pass, then go back
-  async getDetailAndReviews(index, includeReviews = true, maxReviews = 20) {
-    // Use the same deduped helper as scrapeListings so `index` stays aligned.
+  async getDetailAndReviews(index, includeReviews = true, maxReviews = 20, sortNewest = true, expectedName = '') {
+    const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const want = norm(expectedName);
     const listings = this.getListingElements();
-    if (index >= listings.length) return { details: {}, reviews: [] };
 
-    // Click into listing
-    const clickTarget = listings[index].querySelector('a') || listings[index];
-    clickTarget.click();
-    await this.delay(1800 + Math.random() * 500);
+    // Click the card whose name matches; fall back to the index
+    let card = want ? listings.find(el => norm(el.querySelector('a[aria-label]')?.getAttribute('aria-label')) === want) : null;
+    if (!card) card = listings[index];
+    if (!card) return { details: { mismatch: true }, reviews: [] };
+    (card.querySelector('a') || card).click();
+
+    // Wait until the detail panel really shows this business
+    const titleNow = () => norm(this.queryFirst(document, ['h1.DUwDvf', 'h1[class*="fontHeadlineLarge"]', 'h1'])?.textContent);
+    let ok = !want;
+    for (let t = 0; t < 40 && !ok; t++) {
+      await this.delay(200);
+      ok = titleNow() === want;
+    }
+    await this.delay(500);
+    if (!ok) {
+      await this.goBack();
+      return { details: { mismatch: true }, reviews: [] };
+    }
 
     // Extract details from the Overview tab
     const details = this.extractDetailPanel();
@@ -368,57 +386,76 @@ class GoogleMapsScraper {
     // Extract reviews if requested
     let reviews = [];
     if (includeReviews) {
-      reviews = await this.extractReviewsFast(maxReviews);
+      reviews = await this.extractReviewsFast(maxReviews, sortNewest);
     }
 
     // Go back to results list
     await this.goBack();
 
-    return { details, reviews };
+    return { details, reviews, reviewsTabFound: includeReviews ? this.lastReviewsTabFound !== false : null,
+      sortApplied: this.lastSortApplied || 'relevant', sortBlocked: !!this.sortBlocked };
   }
 
-  // Fast review extraction — fewer scrolls, no sorting, just grab what's there
-  async extractReviewsFast(maxReviews = 20) {
+  // Review extraction: switch to "Newest", scroll enough to load maxReviews,
+  // expand truncated text, de-duplicate by review id.
+  async extractReviewsFast(maxReviews = 20, sortNewest = true) {
     const reviews = [];
 
-    // Click reviews tab
-    const reviewsTab = this.queryFirst(document, [
-      'button[aria-label*="Reviews"]', 'button[data-tab-index="1"]',
-      '[role="tab"][aria-label*="review" i]'
-    ]);
+    // Only a tab that is really labelled "Reviews" (tab index 1 is "About"
+    // when Google serves the limited view without reviews).
+    const reviewsTab = [...document.querySelectorAll('[role="tab"], button[data-tab-index]')]
+      .find(el => /^reviews\b/i.test((el.getAttribute('aria-label') || el.textContent || '').trim())
+        || /^reviews$/i.test((el.textContent || '').trim()));
+    this.lastReviewsTabFound = !!reviewsTab;
     if (!reviewsTab) return reviews;
 
     reviewsTab.click();
-    await this.delay(1200);
+    // Wait for the reviews panel (Sort button or cards), then nudge it so cards render
+    for (let t = 0; t < 25 && !document.querySelector('[data-review-id], button[aria-label="Sort reviews"]'); t++) await this.delay(200);
+    await this.delay(300);
 
-    // Quick scroll — 4 rounds instead of 8, shorter waits
-    const reviewContainer = document.querySelector('.m6QErb.DxyBCb') || document.querySelector('.m6QErb');
-    if (reviewContainer) {
-      for (let i = 0; i < 4; i++) {
+    // sortNewest may be true/false (legacy) or a mode: 'lowest' | 'newest' | 'relevant'
+    const mode = sortNewest === true ? 'newest' : (sortNewest || 'relevant');
+    // Signed-out Maps blocks sorting; after the first refusal stop trying
+    this.lastSortApplied = (mode === 'relevant' || this.sortBlocked) ? 'relevant' : (await this.sortReviews(mode) ? mode : 'relevant');
+
+    const reviewContainer = this.findReviewScroller();
+    if (reviewContainer && !document.querySelector('[data-review-id]')) {
+      for (let t = 0; t < 10 && !document.querySelector('[data-review-id]'); t++) {
         reviewContainer.scrollTop = reviewContainer.scrollHeight;
-        await this.delay(500);
+        await this.delay(300);
+      }
+    }
+    const rounds = Math.ceil(maxReviews / 5) + 2;
+    if (reviewContainer) {
+      let last = -1;
+      for (let i = 0; i < rounds; i++) {
+        reviewContainer.scrollTop = reviewContainer.scrollHeight;
+        await this.delay(550);
+        const n = this.uniqueReviewElements().length;
+        if (n >= maxReviews) break;
+        if (n === last && i > 2) break; // no more reviews loading
+        last = n;
       }
     }
 
-    // Expand truncated reviews (batch click, no individual waits)
-    const moreButtons = document.querySelectorAll('button[aria-label="See more"], [class*="w8nwRe"]');
+    // Expand truncated reviews
+    const moreButtons = document.querySelectorAll('button[aria-label="See more"], button.w8nwRe');
     for (const btn of moreButtons) { try { btn.click(); } catch (e) {} }
-    if (moreButtons.length > 0) await this.delay(200);
+    if (moreButtons.length > 0) await this.delay(300);
 
-    // Extract
-    const reviewElements = document.querySelectorAll('[data-review-id], [class*="jftiEf"]');
-    for (let i = 0; i < Math.min(reviewElements.length, maxReviews); i++) {
-      const el = reviewElements[i];
-      const textEl = this.queryFirst(el, ['[class*="wiI7pd"]', '[class*="MyEned"]']);
+    for (const el of this.uniqueReviewElements().slice(0, maxReviews)) {
+      const textEl = this.queryFirst(el, ['.wiI7pd', '[class*="wiI7pd"]', '[class*="MyEned"]']);
       const text = textEl?.textContent?.trim();
       if (!text) continue;
 
-      const ratingEl = this.queryFirst(el, ['[class*="kvMYJc"]', '[role="img"][aria-label*="star"]']);
+      const ratingEl = this.queryFirst(el, ['[role="img"][aria-label*="star" i]', '[class*="kvMYJc"]']);
       const ratingMatch = (ratingEl?.getAttribute('aria-label') || '').match(/(\d)/);
-      const dateEl = this.queryFirst(el, ['[class*="rsqaWe"]', '[class*="dehysf"]']);
-      const authorEl = this.queryFirst(el, ['[class*="d4r55"]', '[class*="WNxzHc"]']);
+      const dateEl = this.queryFirst(el, ['.rsqaWe', '[class*="rsqaWe"]', '[class*="xRkPPb"]', '[class*="dehysf"]']);
+      const authorEl = this.queryFirst(el, ['.d4r55', '[class*="d4r55"]', '[class*="WNxzHc"]']);
 
       reviews.push({
+        reviewId: el.getAttribute('data-review-id') || '',
         text,
         rating: ratingMatch ? parseInt(ratingMatch[1]) : null,
         date: dateEl?.textContent?.trim() || '',
@@ -428,6 +465,75 @@ class GoogleMapsScraper {
 
     return reviews;
   }
+
+  // Top-level review cards only (inner buttons also carry data-review-id)
+  uniqueReviewElements() {
+    const seen = new Set();
+    const out = [];
+    for (const el of document.querySelectorAll('div.jftiEf[data-review-id], div[data-review-id][class*="jftiEf"]')) {
+      const id = el.getAttribute('data-review-id');
+      if (id && !seen.has(id)) { seen.add(id); out.push(el); }
+    }
+    if (out.length) return out;
+    // Fallback if Google renames the card class
+    for (const el of document.querySelectorAll('[data-review-id]')) {
+      const id = el.getAttribute('data-review-id');
+      if (id && !seen.has(id) && el.querySelector('[class*="wiI7pd"], [class*="MyEned"]')) { seen.add(id); out.push(el); }
+    }
+    return out;
+  }
+
+  // The scrollable panel that actually holds the review cards. Google keeps a
+  // hidden results list with the same classes, so pick by content.
+  findReviewScroller() {
+    // Anchor on a review card, or on the Sort button when cards are not
+    // rendered yet (they load only after scrolling past the summary).
+    const card = document.querySelector('[data-review-id]')
+      || document.querySelector('button[aria-label="Sort reviews"], button[aria-label*="Sort" i]');
+    for (let el = card?.parentElement; el; el = el.parentElement) {
+      const oy = getComputedStyle(el).overflowY;
+      if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight) return el;
+    }
+    const panels = [...document.querySelectorAll('.m6QErb')].filter(el => el.querySelector('[data-review-id]'));
+    return panels[0] || null;
+  }
+
+  // Signed-out Google Maps answers "Sort" with a sign-in dialog; close it.
+  dismissSignInPrompt() {
+    const btn = [...document.querySelectorAll('button, [role="button"]')]
+      .find(b => /^(dismiss|not now|no thanks)$/i.test((b.textContent || '').trim()) && b.offsetParent !== null);
+    if (btn) { btn.click(); return true; }
+    return false;
+  }
+
+  // mode: 'lowest' (complaints first) or 'newest'
+  async sortReviews(mode = 'lowest') {
+    const sortBtn = this.queryFirst(document, [
+      'button[aria-label="Sort reviews"]', 'button[aria-label*="Sort" i]', 'button[data-value="Sort"]'
+    ]);
+    if (!sortBtn) return false;
+    sortBtn.click();
+    await this.delay(1000);
+    if (this.dismissSignInPrompt()) {
+      this.sortBlocked = true;
+      await this.delay(500);
+      return false;
+    }
+    const want = mode === 'newest' ? /^newest$/i : /^lowest rating$/i;
+    const items = [...document.querySelectorAll('[role="menuitemradio"], [role="menuitem"], [role="menu"] *, .fxNQSd')]
+      .filter(el => el.offsetParent !== null);
+    const target = items.find(el => want.test((el.textContent || '').trim()));
+    if (!target) {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      return false;
+    }
+    (target.closest('[role="menuitemradio"], [role="menuitem"]') || target).click();
+    await this.delay(1800);
+    return true;
+  }
+
+  // Backwards compatible name
+  async sortReviewsNewest() { return this.sortReviews('newest'); }
 
   delay(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
@@ -448,9 +554,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
     // Combined: click listing, get details + reviews in one pass, go back
     case 'GET_DETAIL_AND_REVIEWS':
-      scraper.getDetailAndReviews(message.index, message.includeReviews, message.maxReviews || 20)
-        .then(({ details, reviews }) => sendResponse({ success: true, details, reviews }))
+      scraper.getDetailAndReviews(message.index, message.includeReviews, message.maxReviews || 20, message.sortMode || (message.sortNewest !== false), message.expectedName || '')
+        .then(r => sendResponse({ success: true, ...r }))
         .catch(error => sendResponse({ success: false, error: error.message }));
       return true;
   }
 });
+
+}

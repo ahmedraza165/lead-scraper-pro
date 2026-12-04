@@ -10,38 +10,40 @@
   <div class="container">
     <header>
       <h1>Lead Scraper Pro</h1>
-      <p class="subtitle">Google Maps Lead Research</p>
+      <p class="subtitle">Leads with proof they need AI automation</p>
     </header>
-
-    <div id="not-maps-warning" class="warning hidden">
-      <span class="warning-icon">⚠</span>
-      <p>Navigate to Google Maps search results to start scraping.</p>
-    </div>
 
     <div id="controls">
       <div class="setting">
-        <label for="max-results">Max Results</label>
+        <label for="query">Industry and location</label>
+        <input type="text" id="query" class="text-input" placeholder="e.g. Dental clinics in Sydney">
+        <p class="hint">Leave empty to use the Google Maps results page you have open.</p>
+      </div>
+
+      <div class="setting">
+        <label for="target-leads">Leads wanted</label>
         <div class="range-container">
-          <input type="range" id="max-results" min="10" max="100" value="50" step="10">
-          <span id="max-results-value">50</span>
+          <input type="range" id="target-leads" min="5" max="100" value="40" step="5">
+          <span id="target-leads-value">40</span>
+        </div>
+      </div>
+
+      <div class="setting">
+        <label for="max-scan">Max businesses to check</label>
+        <div class="range-container">
+          <input type="range" id="max-scan" min="20" max="400" value="150" step="10">
+          <span id="max-scan-value">150</span>
         </div>
       </div>
 
       <div class="setting">
         <label>
-          <input type="checkbox" id="research-websites" checked>
-          Research websites
+          <input type="checkbox" id="require-email">
+          Only keep leads with an email (otherwise email or phone)
         </label>
       </div>
 
-      <div class="setting">
-        <label>
-          <input type="checkbox" id="analyze-reviews" checked>
-          Analyze reviews
-        </label>
-      </div>
-
-      <button id="start-btn" class="btn btn-primary">Start Scraping</button>
+      <button id="start-btn" class="btn btn-primary">Find Leads</button>
       <button id="stop-btn" class="btn btn-danger hidden">Stop</button>
     </div>
 
@@ -56,25 +58,21 @@
       <div class="stats">
         <div class="stat">
           <span class="stat-value" id="total-count">0</span>
-          <span class="stat-label">Total</span>
+          <span class="stat-label">Leads found</span>
         </div>
         <div class="stat">
-          <span class="stat-value" id="tier-a-count">0</span>
-          <span class="stat-label">Tier A</span>
-        </div>
-        <div class="stat">
-          <span class="stat-value" id="tier-b-count">0</span>
-          <span class="stat-label">Tier B</span>
+          <span class="stat-value" id="cpl">-</span>
+          <span class="stat-label">Cost / lead</span>
         </div>
       </div>
 
       <div class="actions">
+        <button id="export-task-btn" class="btn btn-primary">Export Leads CSV</button>
+        <button id="export-cost-btn" class="btn btn-secondary">Cost Report</button>
         <button id="view-results-btn" class="btn btn-secondary">View Results</button>
-        <button id="export-instantly-btn" class="btn btn-primary">Export for Instantly</button>
-        <button id="export-apollo-btn" class="btn btn-primary">Export for Apollo</button>
-        <button id="export-csv-btn" class="btn btn-secondary">Export CSV</button>
-        <button id="export-json-btn" class="btn btn-secondary">Export JSON</button>
-        <button id="copy-btn" class="btn btn-secondary">Copy</button>
+        <button id="export-csv-btn" class="btn btn-secondary">Full CSV</button>
+        <button id="export-json-btn" class="btn btn-secondary">JSON</button>
+        <button id="export-instantly-btn" class="btn btn-secondary">Instantly</button>
       </div>
     </div>
 
@@ -85,6 +83,7 @@
     </footer>
   </div>
 
+  <script src="../lib/intent.js"></script>
   <script src="../lib/export.js"></script>
   <script src="popup.js"></script>
 </body>

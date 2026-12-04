@@ -304,9 +304,19 @@
       <div class="field">
         <label>Max Reviews Per Business</label>
         <div class="range-row">
-          <input type="range" id="max-reviews" min="5" max="50" value="20" step="5">
-          <span class="range-value" id="max-reviews-value">20</span>
+          <input type="range" id="max-reviews" min="5" max="50" value="30" step="5">
+          <span class="range-value" id="max-reviews-value">30</span>
         </div>
+        <p class="hint">Reviews are sorted by Lowest rating first (when signed in to Google), so complaints are read first.</p>
+      </div>
+
+      <div class="field">
+        <label>Evidence Window (months)</label>
+        <div class="range-row">
+          <input type="range" id="review-months" min="0" max="24" value="0" step="1">
+          <span class="range-value" id="review-months-value">0</span>
+        </div>
+        <p class="hint">0 = complaints of any age count (each keeps its date; newer ones score higher). Set a number to only use recent complaints.</p>
       </div>
     </div>
 
@@ -368,7 +378,7 @@
       <div class="field">
         <label>Anthropic API Key</label>
         <input type="password" id="anthropic-key" placeholder="sk-ant-...">
-        <p class="hint">Get one at <a href="https://console.anthropic.com/" target="_blank" rel="noopener">console.anthropic.com</a>. Uses <code>claude-sonnet-4</code> by default.</p>
+        <p class="hint">Get one at <a href="https://console.anthropic.com/" target="_blank" rel="noopener">console.anthropic.com</a>. Default model: <code>claude-opus-5-5</code> (low effort). Pick Haiku below for the lowest cost.</p>
       </div>
 
       <div class="field">
@@ -380,7 +390,28 @@
       <div class="field">
         <label>Google Gemini API Key</label>
         <input type="password" id="google-key" placeholder="AIza...">
-        <p class="hint">Get one at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>. Uses <code>gemini-1.5-flash</code> by default (free tier available).</p>
+        <p class="hint">Get one at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>. Default model: <code>gemini-2.5-flash-lite</code>.</p>
+      </div>
+
+      <div class="field">
+        <label>Model (optional override)</label>
+        <input type="text" id="ai-model" list="model-list" placeholder="leave empty for the provider default">
+        <datalist id="model-list">
+          <option value="claude-opus-5-5">
+          <option value="claude-sonnet-5-5">
+          <option value="claude-haiku-5-5">
+          <option value="gpt-4o-mini">
+          <option value="gpt-4.1-mini">
+          <option value="gemini-2.5-flash-lite">
+          <option value="gemini-2.5-flash">
+        </datalist>
+        <p class="hint">Cost per lead is calculated from the token usage of this model (prices in lib/intent.js).</p>
+      </div>
+
+      <div class="field">
+        <label>MillionVerifier API Key (optional)</label>
+        <input type="password" id="mv-key" placeholder="for SMTP-level email verification">
+        <p class="hint">Without it, emails are checked by syntax + DNS mail server (MX) + company-domain match. With it, each email is also checked at the mailbox level (about $0.0037 per email).</p>
       </div>
 
       <p class="hint" style="margin-top: 16px;">If AI analysis is toggled off, or the selected provider has no key, the extension falls back to local keyword analysis.</p>

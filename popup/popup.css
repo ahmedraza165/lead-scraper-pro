@@ -241,3 +241,20 @@ footer a:hover {
 .hidden {
   display: none !important;
 }
+
+.text-input {
+  width: 100%;
+  margin-top: 6px;
+  padding: 8px 10px;
+  background: #18181b;
+  border: 1px solid #3f3f46;
+  border-radius: 6px;
+  color: #e4e4e7;
+  font-size: 13px;
+}
+
+.text-input:focus { outline: none; border-color: #6366f1; }
+
+.hint { font-size: 11px; color: #71717a; margin-top: 4px; }
+
+#funnel-text { margin: 8px 0 12px; font-size: 11px; }
